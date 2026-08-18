@@ -1,0 +1,25 @@
+.DS_Store
+.godot/
+
+# Local working data and generated applications/videos.
+work/
+outputs/
+Output/
+Temp/
+*.app/
+*.avi
+*.mp4
+*.mov
+
+# Downloaded/licensed assets are intentionally not redistributed.
+ThirdParty/*
+!ThirdParty/README.md
+addons/
+
+# Local editor and Python artifacts.
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+*.log
+
