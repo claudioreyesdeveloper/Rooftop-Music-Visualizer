@@ -2,6 +2,16 @@
 
 A local macOS music visualizer built with Godot. It analyzes an MP3 and directs a cinematic 3D performance across ten genre worlds, with song-reactive lighting, cameras, motion, and facial animation.
 
+## What the app does
+
+1. You select an MP3 from your Mac.
+2. The Smart Director analyzes its tempo, energy, musical sections, and changes in intensity locally.
+3. The app selects—or lets you select—one of ten genre worlds.
+4. The avatar, facial performance, lighting, environment, and cinematic cameras respond to the song.
+5. The complete performance is rendered to an MP4 at up to 4K.
+
+The avatar's singing is an expressive simulation driven by beat and energy. It is not word-for-word lyric lip-sync.
+
 ## Features
 
 - Ten genre-specific procedural scenes
@@ -50,4 +60,3 @@ Generated apps, videos, caches, and local licensed assets are excluded from Git.
 ## License
 
 The original source code in this repository is available under the [MIT License](LICENSE). Third-party assets are excluded and remain subject to their respective owners' terms.
-
