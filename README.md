@@ -2,15 +2,23 @@
 
 A local macOS music visualizer built with Godot. It analyzes an MP3 and directs a cinematic 3D performance across ten genre worlds, with song-reactive lighting, cameras, motion, and facial animation.
 
+## Why I created it
+
+Most music visualizers show the same bars, waves, or particles regardless of what a song is trying to express. Music has mood, structure, tension, release, and its own sense of movement. I created Rooftop Music Visualizer because I wanted those qualities to shape the visual experience too.
+
+The goal is to make each song feel like a small performance directed especially for that piece of music. Instead of forcing a character to pretend to play a specific instrument, the app translates the musical context into a coherent world: the performer, facial expression, lighting, movement, atmosphere, and camera direction all belong to the same experience.
+
+I also wanted the process to remain private and practical. The song is analyzed and rendered locally on the Mac rather than uploaded to an online service.
+
 ## What the app does
 
-1. You select an MP3 from your Mac.
-2. The Smart Director analyzes its tempo, energy, musical sections, and changes in intensity locally.
-3. The app selects—or lets you select—one of ten genre worlds.
-4. The avatar, facial performance, lighting, environment, and cinematic cameras respond to the song.
-5. The complete performance is rendered to an MP4 at up to 4K.
+1. Choose an MP3 from your Mac.
+2. The Smart Director studies its tempo, energy, musical sections, and changes in intensity.
+3. Let the app choose a visual world or select one of ten genre worlds yourself.
+4. Preview a performance in which the avatar, expressions, lighting, environment, and cinematic cameras respond to the music.
+5. Generate a finished MP4 at up to 4K resolution.
 
-The avatar's singing is an expressive simulation driven by beat and energy. It is not word-for-word lyric lip-sync.
+The result is not a generic animation placed behind a song. The visual direction evolves with the music. The avatar's singing is an expressive performance driven by beat and energy, rather than word-for-word lyric lip-sync.
 
 ## Features
 
