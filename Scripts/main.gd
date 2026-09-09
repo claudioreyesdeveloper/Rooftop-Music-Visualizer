@@ -64,6 +64,14 @@ var open_dialog: FileDialog
 var save_dialog: FileDialog
 var scene_caption: Label
 var selected_genre := "hip_hop"
+var visual_controls: Dictionary = {}
+var control_widgets: Dictionary = {}
+var segment_start_input: SpinBox
+var segment_end_input: SpinBox
+var preview_time := 0.0
+var preview_latency := 0.0
+var preview_end := 0.0
+var render_start := 0.0
 
 func _ready() -> void:
 	visual_scene = VisualSceneScript.new()
@@ -75,7 +83,7 @@ func _ready() -> void:
 	var render_job := _render_job_argument()
 	if not render_job.is_empty():
 		render_instance = true
-		call_deferred("_start_render_instance", render_job)
+		_start_render_instance(render_job)
 		return
 	_build_interface()
 	render_controller = RenderControllerScript.new()
@@ -101,8 +109,17 @@ func _render_job_argument() -> String:
 	return ""
 
 func _process(_delta: float) -> void:
+	if render_instance and render_started:
+		visual_scene.set_playback_time(render_start + float(render_frame_count) / 30.0)
+		call_deferred("_draw_render_frame")
+		return
 	if not render_instance and audio_player != null and audio_player.playing and visual_scene != null:
-		visual_scene.sync_playback_time(audio_player.get_playback_position())
+		var audible := audio_player.get_playback_position() + AudioServer.get_time_since_last_mix() - preview_latency
+		preview_time = maxf(preview_time, audible)
+		visual_scene.sync_playback_time(preview_time)
+		if preview_end > 0.0 and preview_time >= preview_end:
+			audio_player.stop()
+			_on_preview_finished()
 
 func _start_render_instance(path: String) -> void:
 	if not FileAccess.file_exists(path):
@@ -133,24 +150,33 @@ func _start_render_instance(path: String) -> void:
 	visual_scene.set_camera_style(String(parsed.get("camera_style", "cinematic")))
 	visual_scene.set_musicians_enabled(bool(parsed.get("musicians", true)))
 	visual_scene.set_genre(String(parsed.get("genre", "hip_hop")))
+	visual_scene.set_visual_controls(parsed.get("visual_controls", {}))
 	visual_scene.set_offline_rendering(true)
 	visual_scene.reset_motion()
 	render_duration = float(parsed.get("duration", stream.get_length()))
 	if render_duration <= 0.0:
 		render_duration = stream.get_length()
+	render_start = float(parsed.get("segment_start", 0.0))
+	visual_scene.set_playback_time(render_start)
 	render_frame_count = 0
-	render_target_frames = int(ceil(render_duration * 30.0)) + 1
+	render_target_frames = int(ceil(render_duration * 30.0))
 	render_progress_path = String(parsed.get("progress_path", ""))
 	# Offline rendering is intentionally silent. Playing the MP3 here would advance
 	# in real time while Movie Maker can render slower than real time, producing
 	# repeated frames. The original MP3 is muxed into the final MP4 afterward.
 	audio_player.stream = null
-	RenderingServer.frame_post_draw.connect(_on_render_frame_drawn)
+	RenderingServer.render_loop_enabled = false
 	render_started = true
 	_write_render_progress()
 	print("RENDER_STARTED mp3_length=%.3f target=%.3f frames=%d bpm=%.2f genre=%s animation=%s" % [stream.get_length(), render_duration, render_target_frames, float(parsed.get("bpm", 0.0)), String(parsed.get("genre", "hip_hop")), visual_scene.dancer_animation_name])
 
-func _on_render_frame_drawn() -> void:
+func _draw_render_frame() -> void:
+	# MovieWriter still captures each fixed step when macOS occludes the window.
+	# Force a fresh viewport image after deferred skeleton updates.
+	RenderingServer.force_draw(false, 1.0 / 30.0)
+	_finish_render_frame()
+
+func _finish_render_frame() -> void:
 	if not render_instance or not render_started:
 		return
 	render_frame_count += 1
@@ -161,7 +187,6 @@ func _on_render_frame_drawn() -> void:
 		print("RENDER_TARGET_REACHED frames=%d target=%d duration=%.3f" % [render_frame_count, render_target_frames, render_duration])
 		get_tree().quit()
 		return
-	visual_scene.advance_offline_frame()
 
 func _write_render_progress() -> void:
 	if render_progress_path.is_empty():
@@ -221,18 +246,24 @@ func _build_interface() -> void:
 	panel.add_child(margin)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 8)
-	margin.add_child(column)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(540, 650)
+	var outer := VBoxContainer.new()
+	margin.add_child(outer)
+	outer.add_child(scroll)
+	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(column)
 
 	column.add_child(_make_label("MUSIC VISUALIZER  /  10 GENRE WORLDS", 14, COLOR_ACCENT))
 	var heading := _make_label("Turn one song into\na complete dance video.", 36, COLOR_TEXT)
 	heading.custom_minimum_size.y = 94.0
 	column.add_child(heading)
 	heading.text = "Turn one song into\na cinematic music video."
-	var description := _make_label("One coherent music avatar moves and performs across every genre. Facial expression, lighting, motion intensity, and cinematic cameras adapt to the song.", 16, COLOR_MUTED)
+	var description := _make_label("A lead dancer and four musicians use authored animation loops. Lighting and camera cues follow the music; instrumental notes are not transcribed.", 16, COLOR_MUTED)
 	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	description.custom_minimum_size.y = 48.0
 	column.add_child(description)
-	var feature_badge := _make_label("10 WORLDS   •   BEAT-SYNCED AVATAR   •   CINEMATIC CAMERAS", 12, COLOR_ACCENT_ALT)
+	var feature_badge := _make_label("10 WORLDS   •   DIVERSE LIVE BAND   •   CINEMATIC CAMERAS", 12, COLOR_ACCENT_ALT)
 	feature_badge.custom_minimum_size.y = 22.0
 	column.add_child(feature_badge)
 
@@ -281,12 +312,13 @@ func _build_interface() -> void:
 	var option_row := HBoxContainer.new()
 	option_row.add_theme_constant_override("separation", 10)
 	column.add_child(option_row)
-	resolution_selector = _make_labeled_select(option_row, "RESOLUTION", ["720p Fast", "1080p", "4K Enhanced"], 1)
+	resolution_selector = _make_labeled_select(option_row, "RESOLUTION", ["720p", "1080p", "4K Upscaled"], 1)
+	resolution_selector.tooltip_text = "The scene is rendered at the project viewport size (currently 1080p), then resized for the selected output."
 	quality_selector = _make_labeled_select(option_row, "QUALITY", ["Compact", "Balanced", "High"], 1)
 	musicians_toggle = CheckButton.new()
-	musicians_toggle.text = "Music avatar"
+	musicians_toggle.text = "Dancer + live band"
 	musicians_toggle.button_pressed = true
-	musicians_toggle.tooltip_text = "Show the same verified music avatar in every genre world."
+	musicians_toggle.tooltip_text = "Show the life-size dancer and four animated musicians."
 	musicians_toggle.add_theme_font_size_override("font_size", 14)
 	musicians_toggle.toggled.connect(_on_musicians_toggled)
 	option_row.add_child(musicians_toggle)
@@ -300,11 +332,12 @@ func _build_interface() -> void:
 	reveal_toggle.button_pressed = true
 	reveal_toggle.add_theme_font_size_override("font_size", 13)
 	column.add_child(reveal_toggle)
+	_build_visual_controls(column)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
 	actions.custom_minimum_size.y = 62.0
-	column.add_child(actions)
+	outer.add_child(actions)
 	preview_button = _make_button("Preview", false)
 	preview_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	preview_button.pressed.connect(_on_preview_pressed)
@@ -320,11 +353,11 @@ func _build_interface() -> void:
 	progress_bar.custom_minimum_size.y = 7.0
 	progress_bar.add_theme_stylebox_override("background", _panel_style(Color(0.05, 0.17, 0.18, 0.8), 4, Color.TRANSPARENT))
 	progress_bar.add_theme_stylebox_override("fill", _panel_style(COLOR_ACCENT, 4, Color.TRANSPARENT))
-	column.add_child(progress_bar)
+	outer.add_child(progress_bar)
 	status_label = _make_label("Ready. Everything stays on this Mac.", 15, COLOR_MUTED)
 	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	status_label.custom_minimum_size.y = 42.0
-	column.add_child(status_label)
+	outer.add_child(status_label)
 
 	scene_caption = _make_label(GENRE_CAPTIONS[0], 14, Color(0.95, 0.76, 0.92, 0.9))
 	scene_caption.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
@@ -350,6 +383,75 @@ func _build_interface() -> void:
 	save_dialog.file_selected.connect(_on_output_selected)
 	root.add_child(save_dialog)
 	_build_genre_picker(root)
+
+func _build_visual_controls(column: VBoxContainer) -> void:
+	column.add_child(_field_label("SEGMENT / SECONDS (END 0 = WHOLE SONG)"))
+	var segment_row := HBoxContainer.new()
+	column.add_child(segment_row)
+	for label_text in ["Start", "End"]:
+		segment_row.add_child(_make_label(label_text, 14, COLOR_MUTED))
+		var field := SpinBox.new()
+		field.min_value = 0.0
+		field.max_value = 86400.0
+		field.step = 0.1
+		field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		segment_row.add_child(field)
+		if label_text == "Start": segment_start_input = field
+		else: segment_end_input = field
+	var shot_row := HBoxContainer.new()
+	column.add_child(shot_row)
+	var shots := _make_labeled_select(shot_row, "COMPOSITION", ["Moving journey", "Full body", "Medium dancer", "Wide ensemble", "Held sequence"], 0)
+	control_widgets["composition"] = shots
+	shots.item_selected.connect(func(index: int):
+		visual_controls["composition"] = ["journey", "full_body", "medium", "ensemble", "held_sequence"][index]
+		visual_scene.set_visual_controls(visual_controls))
+	for item in [["camera_travel", "Camera travel / transitions", true], ["simulated_singing", "Simulated singing (not lip sync)", false]]:
+		var toggle := CheckButton.new()
+		toggle.text = item[1]
+		toggle.button_pressed = item[2]
+		column.add_child(toggle)
+		control_widgets[item[0]] = toggle
+		toggle.toggled.connect(func(value: bool):
+			visual_controls[item[0]] = value
+			visual_scene.set_visual_controls(visual_controls))
+	for item in [["camera_oscillation", "Camera oscillation", 1.0], ["camera_fov_reactivity", "Audio zoom", 1.0], ["lighting_reactivity", "Reactive lights", 1.0], ["glow", "Glow", 1.0], ["fog", "Fog", 1.0], ["shared_illumination", "Shared sun / reduced face fill", 0.0]]:
+		var row := HBoxContainer.new()
+		column.add_child(row)
+		row.add_child(_make_label(item[1], 14, COLOR_MUTED))
+		var slider := HSlider.new()
+		slider.min_value = 0.0
+		slider.max_value = 1.0 if item[0] == "shared_illumination" else 2.0
+		slider.step = 0.05
+		slider.value = item[2]
+		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(slider)
+		control_widgets[item[0]] = slider
+		slider.value_changed.connect(func(value: float):
+			visual_controls[item[0]] = value
+			visual_scene.set_visual_controls(visual_controls))
+
+	column.add_child(_field_label("DANCE CLIPS BY SECTION / AUTO = GENRE PLAYLIST"))
+	for section_label in ["INTRO", "QUIET", "LIFT", "PEAK", "OUTRO"]:
+		var row := HBoxContainer.new()
+		column.add_child(row)
+		var names: Array = ["Auto"]
+		for clip in visual_scene.dancer_player.get_animation_list(): names.append(String(clip))
+		var select := _make_labeled_select(row, section_label, names, 0)
+		control_widgets["dance_" + section_label] = select
+		select.item_selected.connect(func(index: int):
+			var assignments: Dictionary = visual_controls.get("dance_sections", {})
+			assignments[section_label] = "" if index == 0 else names[index]
+			visual_controls["dance_sections"] = assignments
+			visual_scene.set_visual_controls(visual_controls))
+
+func _segment_range() -> Vector2:
+	var duration := audio_player.stream.get_length() if audio_player.stream != null else 0.0
+	var start := snappedf(segment_start_input.value, 1.0 / 30.0)
+	var end := segment_end_input.value if segment_end_input.value > 0.0 else duration
+	if start >= duration or end <= start or end > duration + 0.05:
+		_set_status("Choose a segment within the song, with end after start.")
+		return Vector2(-1.0, -1.0)
+	return Vector2(start, minf(end, duration))
 
 func _build_genre_picker(root: Control) -> void:
 	genre_popup = PopupPanel.new()
@@ -411,7 +513,7 @@ func _on_director_setting_changed(_index: int) -> void:
 
 func _on_musicians_toggled(enabled: bool) -> void:
 	visual_scene.set_musicians_enabled(enabled)
-	_set_status("Music avatar enabled." if enabled else "Atmosphere-only mode enabled.")
+	_set_status("Dancer and live band enabled." if enabled else "Atmosphere-only mode enabled.")
 
 func _apply_director_settings() -> void:
 	var intensity_values := ["subtle", "balanced", "powerful"]
@@ -419,6 +521,7 @@ func _apply_director_settings() -> void:
 	visual_scene.set_visual_intensity(String(intensity_values[intensity_selector.selected]))
 	visual_scene.set_camera_style(String(camera_values[camera_selector.selected]))
 	visual_scene.set_musicians_enabled(musicians_toggle.button_pressed)
+	visual_scene.set_visual_controls(visual_controls)
 
 func _on_analysis_started() -> void:
 	analysis_ready = false
@@ -497,8 +600,16 @@ func _on_preview_pressed() -> void:
 	_apply_director_settings()
 	visual_scene.set_genre(selected_genre)
 	visual_scene.set_song_title(title_input.text)
+	var segment := _segment_range()
+	if segment.x < 0.0:
+		return
+	visual_scene.playback_driven = true
 	visual_scene.reset_motion()
-	audio_player.play()
+	visual_scene.set_playback_time(segment.x)
+	preview_latency = AudioServer.get_output_latency()
+	preview_time = segment.x
+	preview_end = segment.y
+	audio_player.play(segment.x)
 	preview_button.text = "Stop Preview"
 	var sync_bpm := bpm_value if bpm_value > 0.0 else float(music_analysis.get("bpm", 0.0))
 	_set_status("Smart preview  •  %.1f BPM  •  %s camera" % [sync_bpm, camera_selector.get_item_text(camera_selector.selected)])
@@ -528,6 +639,9 @@ func _on_generate_pressed() -> void:
 	save_dialog.popup_centered_ratio(0.75)
 
 func _on_output_selected(path: String) -> void:
+	var segment := _segment_range()
+	if segment.x < 0.0:
+		return
 	var bpm_value := _validated_bpm()
 	if bpm_value < 0.0:
 		return
@@ -550,7 +664,8 @@ func _on_output_selected(path: String) -> void:
 		String(camera_values[camera_selector.selected]),
 		musicians_toggle.button_pressed,
 		String(resolution_values[resolution_selector.selected]),
-		String(quality_values[quality_selector.selected])
+		String(quality_values[quality_selector.selected]),
+		segment.x, segment.y, visual_controls
 	)
 
 func _on_render_completed(path: String) -> void:
@@ -585,6 +700,13 @@ func _validated_bpm() -> float:
 	return value
 
 func _set_busy(value: bool) -> void:
+	visual_scene.process_mode = Node.PROCESS_MODE_DISABLED if value else Node.PROCESS_MODE_INHERIT
+	get_viewport().disable_3d = value
+	segment_start_input.editable = not value
+	segment_end_input.editable = not value
+	for widget in control_widgets.values():
+		if widget is BaseButton: widget.disabled = value
+		elif widget is Slider: widget.editable = not value
 	preview_button.disabled = value
 	generate_button.disabled = false
 	generate_button.text = "Cancel Render" if value else "Generate Video"

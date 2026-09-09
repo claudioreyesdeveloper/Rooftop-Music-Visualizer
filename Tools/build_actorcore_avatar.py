@@ -50,6 +50,9 @@ def image_texture(nodes, path, colorspace, label):
 
 
 def build_clean_material(actor_meshes, texture_dir):
+    assigned = {slot.material for mesh in actor_meshes for slot in mesh.material_slots if slot.material}
+    if len(assigned) != 1 or any(not mesh.data.uv_layers.active for mesh in actor_meshes):
+        raise RuntimeError("Atlas rebuild requires one verified source material and UVs; preserve multi-material actors separately.")
     texture_paths = {
         "diffuse": os.path.join(texture_dir, "Diffuse.jpg"),
         "normal": os.path.join(texture_dir, "Normal.jpg"),
@@ -98,6 +101,18 @@ def build_clean_material(actor_meshes, texture_dir):
     normal_map.inputs["Strength"].default_value = 0.25
     links.new(normal_texture.outputs["Color"], normal_map.inputs["Color"])
     links.new(normal_map.outputs["Normal"], shader.inputs["Normal"])
+
+    # This actor has an all-white opacity map, but future atlas actors may not.
+    opacity_path = os.path.join(texture_dir, "Opacity.jpg")
+    if os.path.isfile(opacity_path):
+        opacity = image_texture(nodes, opacity_path, "Non-Color", "Opacity")
+        if min(list(opacity.image.pixels)[0::4]) < 0.999:
+            links.new(opacity.outputs["Color"], shader.inputs["Alpha"])
+            if hasattr(material, "surface_render_method"):
+                material.surface_render_method = "DITHERED"
+            elif hasattr(material, "blend_method"):
+                material.blend_method = "HASHED"
+        texture_paths["opacity"] = opacity_path
 
     for mesh in actor_meshes:
         mesh.data.materials.clear()

@@ -2,10 +2,27 @@ class_name RooftopVisualScene
 extends Node3D
 
 const MUSIC_AVATAR_SCENE := preload("res://ThirdParty/ActorCore/MusicAvatar.glb")
+const BAND_ENSEMBLE_SCRIPT := preload("res://Scripts/band_ensemble.gd")
+const VENUE_LOADER := preload("res://Scripts/venue_loader.gd")
+const TRON_STUDIO_PATH := "res://ThirdParty/Venues/TronStudio/scifi_tron_studio_baked.glb"
+const INTERIOR_BUILDING_PATH := "res://ThirdParty/Venues/InteriorBuilding/interior_building_scene.glb"
+const OLD_CHURCH_PATH := "res://ThirdParty/Venues/OldChurch/old_church.glb"
+const LOFT_APARTMENT_PATH := "res://ThirdParty/Venues/LoftApartment/loft_apartment.glb"
 const AVATAR_IDLE := "Idle"
 const AVATAR_GRACEFUL := "DanceGraceful"
+const DANCE_LIBRARY := "dance"
 
-const DANCE_SWITCH_SECONDS := 16.0
+const DANCE_MOTION_SCENES := [
+	{"name": "DanceHipHop", "scene": preload("res://ThirdParty/Mixamo/Animations/Hip_Hop_Street_Groove.fbx")},
+	{"name": "DanceHouseA", "scene": preload("res://ThirdParty/Mixamo/Animations/House_Dancing_Variation_2.fbx")},
+	{"name": "DanceHouseB", "scene": preload("res://ThirdParty/Mixamo/Animations/House_Dancing_Variation_3.fbx")},
+	{"name": "DanceJazz", "scene": preload("res://ThirdParty/Mixamo/Animations/Jazz_Around_The_World_Loop.fbx")},
+	{"name": "DanceRumba", "scene": preload("res://ThirdParty/Mixamo/Animations/Rumba_Loop.fbx")},
+	{"name": "DanceSalsa", "scene": preload("res://ThirdParty/Mixamo/Animations/Salsa_Female.fbx")},
+	{"name": "DanceSwing", "scene": preload("res://ThirdParty/Mixamo/Animations/Swing_Charleston.fbx")},
+]
+
+const DANCE_SWITCH_SECONDS := 8.0
 const DANCE_GENRES := {
 	"hip_hop": true,
 	"electronic": true,
@@ -21,7 +38,7 @@ const GENRE_LABELS := {
 	"jazz": "JAZZ MIDNIGHT CLUB",
 	"acoustic": "ACOUSTIC COFFEEHOUSE",
 	"classical": "CLASSICAL RECITAL HALL",
-	"lofi": "LO-FI RAINY STUDIO",
+	"lofi": "LO-FI MOONLIGHT ROOFTOP",
 	"rock": "ROCK INDUSTRIAL STAGE",
 }
 const GENRE_AVATAR_ANIMATIONS := {
@@ -35,6 +52,18 @@ const GENRE_AVATAR_ANIMATIONS := {
 	"acoustic": AVATAR_IDLE,
 	"classical": AVATAR_IDLE,
 	"lofi": AVATAR_IDLE,
+}
+const GENRE_DANCE_PLAYLISTS := {
+	"hip_hop": ["dance/DanceHipHop", "dance/DanceHouseB", AVATAR_GRACEFUL, "dance/DanceHouseA"],
+	"electronic": ["dance/DanceHouseA", "dance/DanceHouseB", "dance/DanceHipHop", "dance/DanceJazz"],
+	"pop": [AVATAR_GRACEFUL, "dance/DanceHouseA", "dance/DanceSalsa", "dance/DanceSwing"],
+	"latin": ["dance/DanceSalsa", "dance/DanceRumba", AVATAR_GRACEFUL, "dance/DanceHouseA"],
+	"rock": ["dance/DanceHipHop", "dance/DanceHouseB", AVATAR_GRACEFUL],
+	"jazz": ["dance/DanceJazz", "dance/DanceSwing", AVATAR_GRACEFUL],
+	"ballad": [AVATAR_IDLE, AVATAR_GRACEFUL],
+	"acoustic": [AVATAR_IDLE, AVATAR_GRACEFUL],
+	"classical": [AVATAR_IDLE],
+	"lofi": [AVATAR_IDLE, AVATAR_GRACEFUL],
 }
 
 var camera: Camera3D
@@ -53,6 +82,7 @@ var animated_keys: Array[MeshInstance3D] = []
 var reactive_lights: Array[OmniLight3D] = []
 var dancer_root: Node3D
 var dancer_player: AnimationPlayer
+var band_root: Node3D
 var avatar_mesh: MeshInstance3D
 var avatar_shape_indices: Dictionary = {}
 var avatar_singing_strength := 0.0
@@ -60,10 +90,26 @@ var title_label: Label
 var bpm := 0.0
 var elapsed := 0.0
 var camera_motion_enabled := true
+var playback_driven := false
+var timeline_frame := 0
+var idle_clock := 0.0
+var simulated_singing := false
+var camera_travel := true
+var camera_oscillation := 1.0
+var camera_fov_reactivity := 1.0
+var composition := "journey"
+var lighting_reactivity := 1.0
+var glow_amount := 1.0
+var fog_amount := 1.0
+var shared_illumination := 0.0
+var shared_sun: DirectionalLight3D
+var dance_section_assignments: Dictionary = {}
+var clip_timing: Dictionary = {}
 var offline_rendering := false
 var dancer_animation_name := ""
 var current_genre := "hip_hop"
 var current_clip_index := -1
+var next_dance_switch := 0.0
 var scene_is_ready := false
 var pulse_energy_base := 2.8
 var pulse_energy_boost := 5.0
@@ -81,28 +127,65 @@ func _ready() -> void:
 	_build_environment()
 	_build_lights()
 	_build_dancer()
+	_build_band()
 	_build_camera()
 	_build_title_overlay()
 	scene_is_ready = true
 	_apply_genre_scene()
 
 func _process(delta: float) -> void:
-	if not offline_rendering:
-		_advance_visuals(delta)
+	if not offline_rendering and not playback_driven:
+		idle_clock += delta
+		sync_playback_time(idle_clock)
 
 func advance_offline_frame() -> void:
-	_advance_visuals(1.0 / 30.0)
+	set_playback_time(float(timeline_frame + 1) / 30.0)
 
 func sync_playback_time(value: float) -> void:
-	if not offline_rendering:
-		elapsed = maxf(value, 0.0)
+	set_playback_time(value)
+
+func set_playback_time(value: float) -> void:
+	# One 30 Hz simulation for preview, full export and segment warm-up.
+	var target_frame := maxi(int(floor(value * 30.0 + 0.00001)), 0)
+	if target_frame < timeline_frame:
+		reset_motion()
+	while timeline_frame < target_frame:
+		timeline_frame += 1
+		_advance_visuals(1.0 / 30.0)
+
+func set_visual_controls(options: Dictionary) -> void:
+	simulated_singing = bool(options.get("simulated_singing", false))
+	camera_travel = bool(options.get("camera_travel", true))
+	camera_oscillation = clampf(float(options.get("camera_oscillation", 1.0)), 0.0, 2.0)
+	camera_fov_reactivity = clampf(float(options.get("camera_fov_reactivity", 1.0)), 0.0, 2.0)
+	composition = String(options.get("composition", "journey"))
+	lighting_reactivity = clampf(float(options.get("lighting_reactivity", 1.0)), 0.0, 2.0)
+	glow_amount = clampf(float(options.get("glow", 1.0)), 0.0, 2.0)
+	fog_amount = clampf(float(options.get("fog", 1.0)), 0.0, 2.0)
+	shared_illumination = clampf(float(options.get("shared_illumination", 0.0)), 0.0, 1.0)
+	dance_section_assignments = options.get("dance_sections", {}).duplicate(true)
+	clip_timing = options.get("clip_timing", {}).duplicate(true)
+	# Shared sun is opt-in; neutral face fill remains independently useful.
+	if shared_sun == null:
+		shared_sun = DirectionalLight3D.new()
+		shared_sun.light_cull_mask = 2
+		shared_sun.shadow_enabled = true
+		add_child(shared_sun)
+	shared_sun.rotation = sun.rotation
+	shared_sun.light_color = sun.light_color
+	shared_sun.light_energy = sun.light_energy * shared_illumination
+	avatar_key_light.light_energy = 1.05 * (1.0 - shared_illumination * 0.7)
+	if not simulated_singing:
+		_reset_avatar_face()
 
 func _advance_visuals(step: float) -> void:
-	elapsed += step
+	elapsed = float(timeline_frame) / 30.0
 	_update_director_state(step)
 	_update_dance_playlist()
-	if offline_rendering and dancer_player != null:
+	if dancer_player != null:
 		dancer_player.advance(step)
+	if band_root != null:
+		band_root.advance_offline(step)
 	for spinner in ambient_spinners:
 		if is_instance_valid(spinner):
 			spinner.rotate_y(step * 0.72)
@@ -114,11 +197,15 @@ func _advance_visuals(step: float) -> void:
 
 func set_bpm(value: float) -> void:
 	bpm = maxf(value, 0.0)
+	if band_root != null:
+		band_root.set_bpm(bpm)
 
 func set_music_analysis(value: Dictionary) -> void:
 	music_analysis = value.duplicate(true)
 	if not music_analysis.is_empty():
 		bpm = float(music_analysis.get("bpm", 0.0))
+	if band_root != null:
+		band_root.set_bpm(bpm)
 
 func set_visual_intensity(value: String) -> void:
 	visual_intensity = value.to_lower()
@@ -130,6 +217,8 @@ func set_musicians_enabled(value: bool) -> void:
 	musicians_enabled = value
 	if dancer_root != null:
 		dancer_root.visible = value
+	if band_root != null:
+		band_root.visible = value
 	if not value:
 		_reset_avatar_face()
 
@@ -147,7 +236,9 @@ func get_genre_label() -> String:
 func set_offline_rendering(value: bool) -> void:
 	offline_rendering = value
 	if dancer_player != null:
-		dancer_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if value else AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+		dancer_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	if band_root != null:
+		band_root.set_offline_rendering(value)
 
 func set_song_title(value: String) -> void:
 	if title_label != null:
@@ -156,10 +247,19 @@ func set_song_title(value: String) -> void:
 
 func reset_motion() -> void:
 	elapsed = 0.0
+	timeline_frame = 0
+	idle_clock = 0.0
 	current_clip_index = -1
+	next_dance_switch = 0.0
 	director_transition = 0.0
 	last_director_section = -1
-	_play_clip(1 if _desired_avatar_animation() == AVATAR_GRACEFUL else 0, 0.0)
+	if dancer_player != null:
+		dancer_player.stop()
+	_update_dance_playlist()
+	if dancer_player != null:
+		dancer_player.advance(0.0)
+	if band_root != null:
+		band_root.reset_motion()
 	_reset_avatar_face()
 	_update_camera_journey()
 	_update_pulse()
@@ -178,6 +278,8 @@ func _apply_genre_scene() -> void:
 	reactive_lights.clear()
 	if dancer_root != null:
 		dancer_root.visible = musicians_enabled
+	if band_root != null:
+		band_root.visible = musicians_enabled
 	_apply_environment_palette()
 	_apply_light_palette()
 	match current_genre:
@@ -192,6 +294,7 @@ func _apply_genre_scene() -> void:
 		"rock": _build_rock_scene(genre_root)
 		_: _build_hip_hop_scene(genre_root)
 	_update_avatar_transform()
+	_update_band_transform()
 	reset_motion()
 
 func _build_environment() -> void:
@@ -202,9 +305,10 @@ func _build_environment() -> void:
 	scene_environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	scene_environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	scene_environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	scene_environment.tonemap_exposure = 0.82
 	scene_environment.glow_enabled = true
-	scene_environment.glow_intensity = 0.88
-	scene_environment.glow_bloom = 0.25
+	scene_environment.glow_intensity = 0.24
+	scene_environment.glow_bloom = 0.04
 	scene_environment.fog_enabled = true
 	world_environment.environment = scene_environment
 	add_child(world_environment)
@@ -226,13 +330,13 @@ func _apply_environment_palette() -> void:
 		"electronic":
 			top = Color("#020510"); horizon = Color("#17145d"); ground = Color("#01030a"); ground_horizon = Color("#100b39"); fog = Color("#26308a"); energy = 0.42
 		"pop":
-			top = Color("#405eb6"); horizon = Color("#c87eaa"); ground = Color("#403568"); ground_horizon = Color("#aa5c8d"); fog = Color("#bd7fa7"); energy = 0.62
+			top = Color("#405eb6"); horizon = Color("#c87eaa"); ground = Color("#403568"); ground_horizon = Color("#aa5c8d"); fog = Color("#bd7fa7"); energy = 0.44
 		"latin":
 			top = Color("#48223d"); horizon = Color("#ff9a5e"); ground = Color("#411b24"); ground_horizon = Color("#dc6f4b"); fog = Color("#dc7956"); energy = 0.78
 		"ballad":
 			top = Color("#120b18"); horizon = Color("#402035"); ground = Color("#08060c"); ground_horizon = Color("#2b1622"); fog = Color("#5b2838"); energy = 0.32
 		"jazz":
-			top = Color("#07111b"); horizon = Color("#173449"); ground = Color("#05080c"); ground_horizon = Color("#102535"); fog = Color("#1c4659"); energy = 0.30
+			top = Color("#071018"); horizon = Color("#193548"); ground = Color("#07090b"); ground_horizon = Color("#132936"); fog = Color("#244654"); energy = 0.25
 		"acoustic":
 			top = Color("#26170f"); horizon = Color("#7a4225"); ground = Color("#120c08"); ground_horizon = Color("#4a2b1c"); fog = Color("#78482c"); energy = 0.48
 		"classical":
@@ -253,11 +357,15 @@ func _apply_environment_palette() -> void:
 	scene_environment.sky = sky
 	scene_environment.background_energy_multiplier = energy
 	base_background_energy = energy
-	scene_environment.ambient_light_energy = 0.40 if current_genre == "pop" else (0.34 if not DANCE_GENRES.has(current_genre) else 0.46)
+	scene_environment.ambient_light_energy = 0.18 if current_genre == "lofi" else (0.30 if current_genre == "pop" else (0.30 if current_genre == "jazz" else (0.34 if not DANCE_GENRES.has(current_genre) else 0.46)))
 	scene_environment.fog_light_color = fog
 	scene_environment.fog_light_energy = 0.32
 	base_fog_density = 0.0032 if current_genre in ["electronic", "jazz", "lofi", "rock"] else 0.0023
 	scene_environment.fog_density = base_fog_density
+	scene_environment.adjustment_enabled = current_genre == "lofi"
+	scene_environment.adjustment_brightness = 0.74 if current_genre == "lofi" else 1.0
+	scene_environment.adjustment_contrast = 1.08 if current_genre == "lofi" else 1.0
+	scene_environment.adjustment_saturation = 0.80 if current_genre == "lofi" else 1.0
 
 func _build_lights() -> void:
 	pulse_light = OmniLight3D.new()
@@ -292,13 +400,13 @@ func _apply_light_palette() -> void:
 	var right_color := Color("#ad54ff")
 	var sun_color := Color("#ffd0a2")
 	var sun_energy := 1.4
-	pulse_energy_base = 2.8
-	pulse_energy_boost = 5.0
+	pulse_energy_base = 1.15
+	pulse_energy_boost = 1.9
 	match current_genre:
 		"electronic":
 			pulse_color = Color("#34f6ff"); left_color = Color("#3568ff"); right_color = Color("#dd35ff"); sun_color = Color("#7898ff"); sun_energy = 0.65; pulse_energy_base = 3.4; pulse_energy_boost = 6.4
 		"pop":
-			pulse_color = Color("#ff4c9d"); left_color = Color("#52e2ff"); right_color = Color("#ffd64d"); sun_color = Color("#fff2dc"); sun_energy = 0.9; pulse_energy_base = 1.5; pulse_energy_boost = 2.4
+			pulse_color = Color("#ff4c9d"); left_color = Color("#52e2ff"); right_color = Color("#ffd64d"); sun_color = Color("#fff2dc"); sun_energy = 0.56; pulse_energy_base = 0.82; pulse_energy_boost = 1.15
 		"latin":
 			pulse_color = Color("#ff5b32"); left_color = Color("#ffbd4a"); right_color = Color("#e83c6d"); sun_color = Color("#ffd09a"); sun_energy = 1.55; pulse_energy_base = 3.0; pulse_energy_boost = 4.6
 		"ballad":
@@ -310,14 +418,17 @@ func _apply_light_palette() -> void:
 		"classical":
 			pulse_color = Color("#e8d5a8"); left_color = Color("#ffe2a8"); right_color = Color("#b69bd4"); sun_color = Color("#fff0ce"); sun_energy = 0.82; pulse_energy_base = 0.92; pulse_energy_boost = 0.9
 		"lofi":
-			pulse_color = Color("#4bb2ca"); left_color = Color("#ff9c65"); right_color = Color("#4e88b8"); sun_color = Color("#8abbd1"); sun_energy = 0.46; pulse_energy_base = 0.82; pulse_energy_boost = 0.75
+			pulse_color = Color("#4bb2ca"); left_color = Color("#ff9c65"); right_color = Color("#4e88b8"); sun_color = Color("#8abbd1"); sun_energy = 0.18; pulse_energy_base = 0.55; pulse_energy_boost = 0.62
 		"rock":
-			pulse_color = Color("#ff2c37"); left_color = Color("#ff342e"); right_color = Color("#ff9a38"); sun_color = Color("#ff765f"); sun_energy = 0.7; pulse_energy_base = 2.8; pulse_energy_boost = 5.8
+			pulse_color = Color("#ff2c37"); left_color = Color("#ff342e"); right_color = Color("#ff9a38"); sun_color = Color("#ff765f"); sun_energy = 0.7; pulse_energy_base = 1.65; pulse_energy_boost = 2.7
 	pulse_light.light_color = pulse_color
 	side_light_left.light_color = left_color
 	side_light_right.light_color = right_color
 	sun.light_color = sun_color
 	sun.light_energy = sun_energy
+	if shared_sun != null:
+		shared_sun.light_color = sun_color
+		shared_sun.light_energy = sun_energy * shared_illumination
 
 func _build_hip_hop_scene(parent: Node3D) -> void:
 	_add_box("Rooftop", Vector3(70.0, 0.45, 70.0), Vector3(0.0, -0.42, 0.0), _material(Color("#171727"), 0.82, 0.34), parent)
@@ -326,13 +437,26 @@ func _build_hip_hop_scene(parent: Node3D) -> void:
 	_add_box("SouthParapet", Vector3(70.0, 0.8, 0.45), Vector3(0.0, 0.08, 34.6), trim, parent)
 	_add_box("EastParapet", Vector3(0.45, 0.8, 70.0), Vector3(34.6, 0.08, 0.0), trim, parent)
 	_add_box("WestParapet", Vector3(0.45, 0.8, 70.0), Vector3(-34.6, 0.08, 0.0), trim, parent)
-	_build_round_stage(parent, 4.35, Color("#222236"), Color("#ff48dc"), 0.31)
-	_add_halo(parent, 4.15, 6.0, Color("#48e5ff"), 2.8)
-	_add_halo(parent, 4.75, 6.45, Color("#ff4ca6"), 2.8)
+	_build_round_stage(parent, 3.55, Color("#222236"), Color("#ff48dc"), 0.31)
+	_add_halo(parent, 3.35, 5.7, Color("#48e5ff"), 0.85)
+	_add_halo(parent, 4.0, 6.15, Color("#ff4ca6"), 0.78)
 	_build_skyline(parent)
 	_build_stage_monitors(parent, Color("#9f48e8"))
 
 func _build_electronic_scene(parent: Node3D) -> void:
+	var venue: Node3D = VENUE_LOADER.add_fitted_glb(parent, TRON_STUDIO_PATH, 31.0, 9.5, -0.38, -10.5, 0.0, ["Cube dec*", "Cube light*", "house_*", "floor_*", "dec_*", "roof_*", "lighting_*"])
+	if venue == null:
+		_build_electronic_fallback(parent)
+		return
+	_add_box("TronPerformanceFloor", Vector3(31.0, 0.38, 28.0), Vector3(0.0, -0.35, -3.5), _material(Color("#050816"), 0.42, 0.7), parent)
+	_add_box("TronRunway", Vector3(9.6, 0.20, 17.0), Vector3(0.0, -0.10, -3.6), _material(Color("#11162a"), 0.28, 0.82), parent)
+	_build_round_stage(parent, 3.9, Color("#0d1328"), Color("#30f2ff"), 0.28)
+	_add_halo(parent, 3.6, 5.5, Color("#2df6ff"), 3.0)
+	_add_halo(parent, 4.4, 6.1, Color("#dc31ff"), 2.7)
+	_add_omni(parent, Vector3(-7.2, 4.8, -7.5), Color("#28dfff"), 1.5, 12.0)
+	_add_omni(parent, Vector3(7.2, 4.8, -7.5), Color("#d22eff"), 1.5, 12.0)
+
+func _build_electronic_fallback(parent: Node3D) -> void:
 	_add_box("TunnelFloor", Vector3(34.0, 0.38, 62.0), Vector3(0.0, -0.35, -7.0), _material(Color("#050816"), 0.42, 0.7), parent)
 	_add_box("LaserRunway", Vector3(8.8, 0.28, 23.0), Vector3(0.0, -0.08, -4.5), _material(Color("#11162a"), 0.28, 0.82), parent)
 	_build_round_stage(parent, 3.9, Color("#0d1328"), Color("#30f2ff"), 0.28)
@@ -352,13 +476,13 @@ func _build_electronic_scene(parent: Node3D) -> void:
 func _build_pop_scene(parent: Node3D) -> void:
 	_add_box("StudioFloor", Vector3(48.0, 0.42, 42.0), Vector3(0.0, -0.4, 0.0), _material(Color("#8e668f"), 0.46, 0.12), parent)
 	_add_box("Cyclorama", Vector3(34.0, 17.0, 0.7), Vector3(0.0, 7.4, -18.0), _material(Color("#a9508e"), 0.52, 0.08), parent)
-	_build_round_stage(parent, 5.0, Color("#d9bedf"), Color("#ff4eaa"), 0.28)
+	_build_round_stage(parent, 5.0, Color("#75627f"), Color("#e9489a"), 0.28)
 	var colors := [Color("#42def6"), Color("#ff5bac"), Color("#ffcf45"), Color("#8c61ff")]
 	for index in range(12):
 		var x := -14.3 + float(index % 6) * 5.7
 		var y := 2.4 + float(index / 6) * 6.0
 		var color: Color = colors[index % colors.size()]
-		_add_box("ColorPanel%02d" % index, Vector3(4.25, 4.3, 0.32), Vector3(x, y, -17.55), _emissive_material(color.darkened(0.42), color, 0.85), parent)
+		_add_box("ColorPanel%02d" % index, Vector3(4.25, 4.3, 0.32), Vector3(x, y, -17.55), _emissive_material(color.darkened(0.48), color, 0.46), parent)
 	for side in [-1.0, 1.0]:
 		for level in range(3):
 			var orb := MeshInstance3D.new()
@@ -366,11 +490,11 @@ func _build_pop_scene(parent: Node3D) -> void:
 			sphere.radius = 0.7 + float(level) * 0.18
 			sphere.height = sphere.radius * 2.0
 			var orb_color: Color = colors[(level + (0 if side < 0 else 2)) % colors.size()]
-			sphere.material = _emissive_material(orb_color.darkened(0.3), orb_color, 2.1)
+			sphere.material = _emissive_material(orb_color.darkened(0.38), orb_color, 1.05)
 			orb.mesh = sphere
 			orb.position = Vector3(float(side) * (8.0 + level * 2.2), 1.4 + level * 2.0, -4.0 - level * 2.7)
 			parent.add_child(orb)
-	_add_halo(parent, 4.8, 6.3, Color("#ffe35d"), 2.7)
+	_add_halo(parent, 4.8, 6.3, Color("#ffe35d"), 1.15)
 
 func _build_latin_scene(parent: Node3D) -> void:
 	_add_box("PlazaFloor", Vector3(52.0, 0.42, 48.0), Vector3(0.0, -0.4, 0.0), _material(Color("#a84e3b"), 0.88, 0.04), parent)
@@ -404,33 +528,57 @@ func _build_ballad_scene(parent: Node3D) -> void:
 			var x := float(side) * (10.1 + float(fold) * 0.72)
 			_add_box("VelvetCurtain", Vector3(0.66, 11.8, 0.7), Vector3(x, 5.4, -13.85), curtain_material, parent)
 	_add_box("ProsceniumTop", Vector3(25.0, 1.0, 1.0), Vector3(0.0, 11.4, -13.6), _material(Color("#7a4b28"), 0.52, 0.38), parent)
-	_build_grand_piano(parent, Vector3(-2.1, 0.2, -3.4), -14.0, Color("#170f14"), 1.0)
-	_build_piano_bench(parent, Vector3(-2.4, 0.0, -1.15), -14.0, Color("#4a202b"))
+	if not musicians_enabled:
+		_build_grand_piano(parent, Vector3(-2.1, 0.2, -3.4), -14.0, Color("#170f14"), 1.0)
+		_build_piano_bench(parent, Vector3(-2.4, 0.0, -1.15), -14.0, Color("#4a202b"))
 	for candle_index in range(12):
 		var candle_x := -7.5 + float(candle_index % 6) * 3.0
 		var candle_z := -6.6 if candle_index < 6 else 1.2
 		_build_candle(parent, Vector3(candle_x, 0.25, candle_z))
+	for side in [-1.0, 1.0]:
+		_add_box("StageWing", Vector3(3.2, 10.8, 7.5), Vector3(float(side) * 10.8, 4.95, -9.9), _material(Color("#251018"), 0.88, 0.04), parent)
+		_add_omni(parent, Vector3(float(side) * 5.2, 5.8, 0.8), Color("#ffad76") if side < 0.0 else Color("#cf6f9b"), 1.2, 13.0)
 	_add_halo(parent, 6.8, 7.8, Color("#ffac74"), 1.05)
-	_add_omni(parent, Vector3(-1.0, 6.0, 1.5), Color("#ffbd83"), 2.25, 15.0)
+	_add_omni(parent, Vector3(-1.0, 6.0, 1.5), Color("#ffbd83"), 1.65, 15.0)
 
 func _build_jazz_scene(parent: Node3D) -> void:
-	_add_box("ClubFloor", Vector3(42.0, 0.42, 38.0), Vector3(0.0, -0.4, -3.0), _material(Color("#151618"), 0.76, 0.18), parent)
-	_add_box("BrickBackWall", Vector3(34.0, 12.0, 0.7), Vector3(0.0, 5.2, -17.2), _material(Color("#3d2724"), 0.96, 0.02), parent)
-	for row in range(7):
-		for column in range(14):
-			var offset := 1.15 if row % 2 == 1 else 0.0
-			_add_box("Brick", Vector3(2.1, 0.12, 0.04), Vector3(-14.8 + column * 2.3 + offset, 0.8 + row * 1.25, -16.82), _material(Color("#7b4a3b"), 0.98, 0.0), parent)
-	_add_box("JazzStage", Vector3(23.0, 0.45, 10.5), Vector3(0.0, -0.08, -7.8), _material(Color("#33271e"), 0.72, 0.12), parent)
-	_build_grand_piano(parent, Vector3(-5.5, 0.15, -8.2), 18.0, Color("#101519"), 0.86)
-	_build_drum_kit(parent, Vector3(4.8, 0.25, -9.1), Color("#1e5663"), 0.72)
-	_build_guitar(parent, Vector3(0.5, 0.35, -7.8), -8.0, Color("#8f4f25"), 1.25)
+	# A compact, camera-ready club replaces the oversized empty room.  The
+	# performers now occupy the visual centre and the set supplies depth without
+	# putting large tables or lamps between the camera and the band.
+	_add_box("ClubFloor", Vector3(30.0, 0.42, 27.0), Vector3(0.0, -0.4, -4.0), _material(Color("#111519"), 0.63, 0.22), parent)
+	_add_box("BrickBackWall", Vector3(42.0, 11.0, 0.7), Vector3(0.0, 4.8, -15.0), _material(Color("#241d20"), 0.88, 0.04), parent)
+	var side_wall_material := _material(Color("#151a20"), 0.86, 0.05)
+	_add_box("ClubLeftWall", Vector3(0.7, 11.0, 25.0), Vector3(-15.0, 4.8, -3.0), side_wall_material, parent)
+	_add_box("ClubRightWall", Vector3(0.7, 11.0, 25.0), Vector3(15.0, 4.8, -3.0), side_wall_material, parent)
+	var brick_dark := _material(Color("#4a2926"), 0.93, 0.01)
+	var brick_warm := _material(Color("#65362d"), 0.90, 0.01)
+	for row in range(8):
+		for column in range(16):
+			var offset := 0.82 if row % 2 == 1 else 0.0
+			var brick_color: Material = brick_warm if (row + column) % 5 == 0 else brick_dark
+			_add_box("Brick", Vector3(1.48, 0.64, 0.045), Vector3(-11.8 + column * 1.58 + offset, 0.72 + row * 0.78, -14.62), brick_color, parent)
+	_add_box("JazzStage", Vector3(16.5, 0.5, 8.0), Vector3(0.0, -0.03, -6.1), _material(Color("#38261d"), 0.52, 0.20), parent)
+	_add_box("StageRug", Vector3(12.8, 0.04, 6.35), Vector3(0.0, 0.24, -5.8), _material(Color("#52272b"), 0.84, 0.03), parent)
+	# Framing columns, brass trim and shallow acoustic panels break up the old
+	# flat wall while remaining behind the performers.
+	var column_material := _material(Color("#17181c"), 0.42, 0.55)
+	var brass := _material(Color("#9d7135"), 0.30, 0.72)
 	for side in [-1.0, 1.0]:
-		for depth in range(2):
-			var table_position := Vector3(float(side) * (7.0 + depth * 2.8), -0.05, -0.2 + depth * 4.0)
-			_build_cafe_table(parent, table_position, Color("#27252a"))
-			_build_table_lamp(parent, table_position + Vector3(0.0, 1.65, 0.0), Color("#e4a54b"))
-	_add_neon_wordmark(parent, Vector3(0.0, 6.5, -16.72), Color("#47c7de"))
-	_add_omni(parent, Vector3(0.0, 5.0, -6.0), Color("#e1ad63"), 1.8, 17.0)
+		var side_x := float(side) * 9.7
+		_add_box("ClubColumn", Vector3(0.72, 9.0, 0.78), Vector3(side_x, 4.15, -14.35), column_material, parent)
+		_add_box("ClubColumnTrim", Vector3(0.12, 8.2, 0.10), Vector3(side_x - float(side) * 0.43, 4.15, -13.88), brass, parent)
+		_build_wall_sconce(parent, Vector3(float(side) * 7.8, 5.65, -14.20))
+	for panel_x in [-5.6, -2.8, 2.8, 5.6]:
+		_add_box("AcousticPanel", Vector3(2.05, 3.7, 0.16), Vector3(float(panel_x), 3.15, -14.12), _material(Color("#34252b"), 0.86, 0.02), parent)
+		_add_box("PanelInset", Vector3(1.55, 3.15, 0.08), Vector3(float(panel_x), 3.15, -13.99), _material(Color("#171c21"), 0.78, 0.10), parent)
+	_add_box("Proscenium", Vector3(20.2, 0.45, 0.55), Vector3(0.0, 8.55, -14.25), brass, parent)
+	if not musicians_enabled:
+		_build_grand_piano(parent, Vector3(-5.5, 0.15, -8.2), 18.0, Color("#101519"), 0.86)
+		_build_drum_kit(parent, Vector3(4.8, 0.25, -9.1), Color("#1e5663"), 0.72)
+		_build_guitar(parent, Vector3(0.5, 0.35, -7.8), -8.0, Color("#8f4f25"), 1.25)
+	_add_omni(parent, Vector3(-4.8, 4.8, -4.2), Color("#e4a15b"), 1.05, 10.5)
+	_add_omni(parent, Vector3(4.8, 4.6, -5.2), Color("#4e93aa"), 0.78, 10.0)
+	_add_omni(parent, Vector3(0.0, 5.8, -9.5), Color("#ffd09a"), 0.82, 11.5)
 
 func _build_acoustic_scene(parent: Node3D) -> void:
 	_add_box("CoffeehouseFloor", Vector3(38.0, 0.42, 34.0), Vector3(0.0, -0.4, -2.0), _material(Color("#3b2518"), 0.9, 0.03), parent)
@@ -454,8 +602,9 @@ func _build_classical_scene(parent: Node3D) -> void:
 	for x in [-15.2, -10.6, 10.6, 15.2]:
 		_add_cylinder("MarbleColumn", 0.72, 0.82, 11.5, Vector3(float(x), 5.25, -17.7), _material(Color("#e2dac8"), 0.7, 0.06), parent)
 		_add_box("ColumnCapital", Vector3(2.0, 0.42, 1.5), Vector3(float(x), 11.05, -17.7), _material(Color("#c6b58f"), 0.62, 0.14), parent)
-	_build_grand_piano(parent, Vector3(-0.8, 0.28, -8.1), -12.0, Color("#0d0d12"), 1.08)
-	_build_piano_bench(parent, Vector3(0.4, 0.08, -4.95), -12.0, Color("#1d1820"))
+	if not musicians_enabled:
+		_build_grand_piano(parent, Vector3(-0.8, 0.28, -8.1), -12.0, Color("#0d0d12"), 1.08)
+		_build_piano_bench(parent, Vector3(0.4, 0.08, -4.95), -12.0, Color("#1d1820"))
 	for side in [-1.0, 1.0]:
 		_build_wall_sconce(parent, Vector3(float(side) * 8.2, 6.2, -18.05))
 	_build_chandelier(parent, Vector3(0.0, 9.7, -1.0))
@@ -463,22 +612,20 @@ func _build_classical_scene(parent: Node3D) -> void:
 	_add_omni(parent, Vector3(0.0, 7.0, -4.0), Color("#ffe1ab"), 1.7, 18.0)
 
 func _build_lofi_scene(parent: Node3D) -> void:
-	_add_box("StudioFloor", Vector3(34.0, 0.42, 30.0), Vector3(0.0, -0.4, -1.0), _material(Color("#2b2023"), 0.88, 0.04), parent)
-	_add_box("StudioWall", Vector3(30.0, 12.0, 0.65), Vector3(0.0, 5.2, -14.0), _material(Color("#26343d"), 0.96, 0.0), parent)
-	_add_box("WindowFrame", Vector3(10.6, 7.6, 0.35), Vector3(4.5, 5.7, -13.56), _material(Color("#10191f"), 0.7, 0.18), parent)
-	_add_box("RainWindow", Vector3(9.6, 6.65, 0.12), Vector3(4.5, 5.7, -13.32), _emissive_material(Color("#102c3a"), Color("#1d637c"), 0.55), parent)
-	_add_box("WindowVertical", Vector3(0.22, 6.7, 0.3), Vector3(4.5, 5.7, -13.16), _material(Color("#121b21"), 0.6, 0.22), parent)
-	_add_box("WindowHorizontal", Vector3(9.65, 0.22, 0.3), Vector3(4.5, 5.7, -13.16), _material(Color("#121b21"), 0.6, 0.22), parent)
-	_build_rain(parent, Vector3(4.5, 6.0, -12.8))
-	_build_desk(parent, Vector3(-5.0, 0.0, -7.0))
-	_build_turntable(parent, Vector3(-5.0, 2.15, -6.9))
-	_build_sofa(parent, Vector3(5.0, 0.0, -4.2), Color("#66465a"))
-	_add_box("LowTable", Vector3(4.8, 0.28, 2.6), Vector3(1.0, 0.78, 1.8), _material(Color("#4b3327"), 0.84, 0.05), parent)
-	for leg in [Vector3(-0.8, 0.38, 1.0), Vector3(2.8, 0.38, 1.0), Vector3(-0.8, 0.38, 2.6), Vector3(2.8, 0.38, 2.6)]:
-		_add_box("TableLeg", Vector3(0.18, 0.8, 0.18), leg, _material(Color("#2a2525"), 0.65, 0.35), parent)
-	_build_table_lamp(parent, Vector3(-7.6, 3.15, -8.0), Color("#ff9a62"))
-	_add_omni(parent, Vector3(-5.0, 4.0, -4.0), Color("#ff9e69"), 1.35, 11.0)
-	_add_omni(parent, Vector3(5.0, 5.0, -8.0), Color("#4ca8c9"), 1.0, 12.0)
+	var venue := VENUE_LOADER.add_authored_glb(parent, LOFT_APARTMENT_PATH, 1.6, Vector3(1.04, 0.13, -0.44))
+	if venue == null:
+		_build_lofi_fallback(parent)
+		return
+	_add_omni(parent, Vector3(-4.2, 4.8, -2.8), Color("#ffad78"), 0.9, 10.0)
+	_add_omni(parent, Vector3(5.5, 5.4, -4.5), Color("#65aeca"), 0.72, 11.0)
+
+func _build_lofi_fallback(parent: Node3D) -> void:
+	_add_box("MoonlightRooftop", Vector3(64.0, 0.45, 58.0), Vector3(0.0, -0.42, -2.0), _material(Color("#111a24"), 0.92, 0.12), parent)
+	_build_round_stage(parent, 5.6, Color("#202c38"), Color("#55a6b7"), 0.31)
+	_build_skyline(parent)
+	_build_stage_monitors(parent, Color("#6da7b4"))
+	_add_omni(parent, Vector3(-6.5, 4.6, -2.0), Color("#ffad78"), 1.35, 11.0)
+	_add_omni(parent, Vector3(6.5, 4.8, -2.5), Color("#65aeca"), 1.1, 12.0)
 
 func _build_rock_scene(parent: Node3D) -> void:
 	_add_box("ArenaFloor", Vector3(48.0, 0.42, 42.0), Vector3(0.0, -0.4, -4.0), _material(Color("#111114"), 0.62, 0.48), parent)
@@ -487,10 +634,10 @@ func _build_rock_scene(parent: Node3D) -> void:
 	for x in [-13.5, 13.5]:
 		_add_box("TrussTower", Vector3(0.38, 11.5, 0.38), Vector3(float(x), 5.3, -11.0), _material(Color("#38383e"), 0.35, 0.8), parent)
 	_add_box("TrussTop", Vector3(27.4, 0.38, 0.38), Vector3(0.0, 10.85, -11.0), _material(Color("#38383e"), 0.35, 0.8), parent)
-	_build_drum_kit(parent, Vector3(0.0, 0.45, -10.5), Color("#8e1821"), 1.15)
 	if not musicians_enabled:
+		_build_drum_kit(parent, Vector3(0.0, 0.45, -10.5), Color("#8e1821"), 1.15)
 		_build_guitar(parent, Vector3(-4.9, 0.55, -5.5), -14.0, Color("#b51e28"), 1.1)
-	_build_guitar(parent, Vector3(4.9, 0.55, -5.5), 14.0, Color("#20262d"), 1.1)
+		_build_guitar(parent, Vector3(4.9, 0.55, -5.5), 14.0, Color("#20262d"), 1.1)
 	for side in [-1.0, 1.0]:
 		for stack in range(2):
 			_build_amplifier(parent, Vector3(float(side) * (8.0 + stack * 2.5), 0.4, -8.0), Color("#19191c"))
@@ -615,7 +762,7 @@ func _build_table_lamp(parent: Node3D, position_value: Vector3, light_color: Col
 	_add_cylinder("LampShade", 0.42, 0.68, 0.72, position_value + Vector3(0.0, 0.65, 0.0), _emissive_material(light_color.darkened(0.55), light_color, 1.55), parent)
 
 func _add_neon_wordmark(parent: Node3D, position_value: Vector3, color_value: Color) -> void:
-	var neon := _emissive_material(color_value.darkened(0.55), color_value, 3.8)
+	var neon := _emissive_material(color_value.darkened(0.62), color_value, 1.45)
 	_add_box("NeonStem", Vector3(0.22, 3.4, 0.18), position_value + Vector3(-2.0, 0.0, 0.0), neon, parent)
 	_add_box("NeonTop", Vector3(2.2, 0.22, 0.18), position_value + Vector3(-1.0, 1.55, 0.0), neon, parent)
 	_add_box("NeonMiddle", Vector3(1.75, 0.22, 0.18), position_value + Vector3(-1.15, 0.15, 0.0), neon, parent)
@@ -724,7 +871,7 @@ func _build_round_stage(parent: Node3D, radius: float, stage_color: Color, ring_
 	ring_mesh.outer_radius = radius + 0.18
 	ring_mesh.rings = 64
 	ring_mesh.ring_segments = 16
-	var ring_material := _emissive_material(ring_color.darkened(0.25), ring_color, 2.3)
+	var ring_material := _emissive_material(ring_color.darkened(0.42), ring_color, 0.72)
 	ring_mesh.material = ring_material
 	ring.mesh = ring_mesh
 	ring.position.y = stage_y
@@ -781,7 +928,9 @@ func _build_dancer() -> void:
 		return
 	dancer.name = "MusicAvatar"
 	dancer_root = dancer
-	dancer.scale = Vector3.ONE * 2.1
+	# The lead and band assets are already authored in metres. The old 2.1
+	# multiplier made the dancer more than three metres tall.
+	dancer.scale = Vector3.ONE
 	add_child(dancer)
 	var players := dancer.find_children("*", "AnimationPlayer", true, false)
 	if players.is_empty():
@@ -798,7 +947,8 @@ func _build_dancer() -> void:
 	for animation_name in [AVATAR_IDLE, AVATAR_GRACEFUL]:
 		if dancer_player.has_animation(animation_name):
 			dancer_player.get_animation(animation_name).loop_mode = Animation.LOOP_LINEAR
-	dancer_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL if offline_rendering else AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_IDLE
+	_build_dance_library()
+	dancer_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	_update_avatar_transform()
 
 func _cache_avatar_face_shapes() -> void:
@@ -817,7 +967,7 @@ func _update_avatar_face(step: float) -> void:
 	_set_avatar_shape("Eye_Blink_R", blink, step, 24.0)
 
 	var effective_bpm := bpm if bpm > 0.0 else float(music_analysis.get("bpm", 0.0))
-	if not musicians_enabled or effective_bpm <= 0.0 or music_analysis.is_empty():
+	if not simulated_singing or not musicians_enabled or effective_bpm <= 0.0 or music_analysis.is_empty():
 		avatar_singing_strength = lerpf(avatar_singing_strength, 0.0, _response_blend(step, 9.0))
 		_set_singing_shapes({}, step)
 		return
@@ -831,8 +981,8 @@ func _update_avatar_face(step: float) -> void:
 	var mid_value := _analysis_value("mid", 0.0)
 	var energy_value := _analysis_value("energy", 0.0)
 	var onset_value := _analysis_value("onset", 0.0)
-	var vocal_presence := clampf((mid_value - 0.05) * 1.15 + energy_value * 0.22 + onset_value * 0.38, 0.0, 1.0)
-	var jaw := clampf(vocal_presence * (0.08 + syllable_envelope * 0.48 + onset_value * 0.18), 0.0, 0.62)
+	var simulated_presence := clampf((mid_value - 0.05) * 1.15 + energy_value * 0.22 + onset_value * 0.38, 0.0, 1.0)
+	var jaw := clampf(simulated_presence * (0.08 + syllable_envelope * 0.48 + onset_value * 0.18), 0.0, 0.62)
 	avatar_singing_strength = lerpf(avatar_singing_strength, jaw, _response_blend(step, 13.0))
 
 	var vowel := syllable_index % 4
@@ -872,19 +1022,103 @@ func _reset_avatar_face() -> void:
 func _update_dance_playlist() -> void:
 	if dancer_player == null or not musicians_enabled:
 		return
-	var desired_animation := _desired_avatar_animation()
-	var next_index := 1 if desired_animation == AVATAR_GRACEFUL else 0
-	if next_index != current_clip_index:
-		_play_clip(next_index, 0.65)
+	var playlist := _current_dance_playlist()
+	if playlist.is_empty():
+		return
+	var section_index := _current_section_index()
+	var sections: Array = music_analysis.get("sections", [])
+	var section_start := 0.0
+	var label := ""
+	if section_index < sections.size():
+		section_start = float(sections[section_index].get("start", 0.0))
+		label = String(sections[section_index].get("label", ""))
+	var phrase := maxi(int(floor((elapsed - section_start + 0.00001) / _dance_phrase_seconds())), 0)
+	var index := (section_index + phrase) % playlist.size()
+	var assigned := String(dance_section_assignments.get(str(section_index), dance_section_assignments.get(label, "")))
+	var clip := assigned if dancer_player.has_animation(assigned) else String(playlist[index])
+	if clip != dancer_animation_name or current_clip_index < 0:
+		_play_clip_name(clip, 0.0 if current_clip_index < 0 else _dance_blend_seconds())
+	current_clip_index = index
 
-func _play_clip(index: int, blend_time: float) -> void:
+func _play_clip_name(clip_name: String, blend_time: float) -> void:
 	if dancer_player == null:
 		return
-	current_clip_index = clampi(index, 0, 1)
-	var clip_name := AVATAR_GRACEFUL if current_clip_index == 1 else AVATAR_IDLE
 	if dancer_player.has_animation(clip_name):
 		dancer_animation_name = clip_name
-		dancer_player.play(clip_name, blend_time)
+		dancer_player.speed_scale = 1.0
+		dancer_player.play(clip_name, blend_time, _clip_speed(clip_name))
+		next_dance_switch = elapsed + _dance_phrase_seconds()
+
+func _current_dance_playlist() -> Array:
+	var configured: Array = GENRE_DANCE_PLAYLISTS.get(current_genre, [AVATAR_GRACEFUL])
+	var available: Array = []
+	for clip_name in configured:
+		if dancer_player != null and dancer_player.has_animation(String(clip_name)):
+			available.append(String(clip_name))
+	return available
+
+func _dance_phrase_seconds() -> float:
+	var effective_bpm := bpm if bpm > 0.0 else 108.0
+	return clampf(8.0 * 60.0 / effective_bpm, 4.0, DANCE_SWITCH_SECONDS)
+
+func _dance_blend_seconds() -> float:
+	var effective_bpm := bpm if bpm > 0.0 else 108.0
+	return clampf(0.72 * 60.0 / effective_bpm, 0.32, 0.62)
+
+func _build_dance_library() -> void:
+	if dancer_player == null:
+		return
+	var library := AnimationLibrary.new()
+	for motion in DANCE_MOTION_SCENES:
+		var source_root := (motion["scene"] as PackedScene).instantiate()
+		var source_player := _find_animation_player(source_root)
+		var source_animation := _longest_authored_animation(source_player)
+		if source_animation != null:
+			var dance_animation := _copy_humanoid_tracks(source_animation)
+			dance_animation.loop_mode = Animation.LOOP_LINEAR
+			library.add_animation(StringName(motion["name"]), dance_animation)
+		source_root.free()
+	dancer_player.add_animation_library(DANCE_LIBRARY, library)
+
+func _copy_humanoid_tracks(source: Animation) -> Animation:
+	var result := Animation.new()
+	result.length = source.length
+	result.step = source.step
+	for track_index in source.get_track_count():
+		var track_path := source.track_get_path(track_index)
+		if track_path.get_subname_count() != 1:
+			continue
+		var bone_name := StringName(track_path.get_subname(0))
+		var track_type := source.track_get_type(track_index)
+		if track_type == Animation.TYPE_SCALE_3D:
+			continue
+		if track_type == Animation.TYPE_POSITION_3D and bone_name not in [&"Root", &"Hips"]:
+			continue
+		if track_type not in [Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D]:
+			continue
+		source.copy_track(track_index, result)
+	return result
+
+func _find_animation_player(root: Node) -> AnimationPlayer:
+	if root is AnimationPlayer:
+		return root as AnimationPlayer
+	for child in root.get_children():
+		var result := _find_animation_player(child)
+		if result != null:
+			return result
+	return null
+
+func _longest_authored_animation(player: AnimationPlayer) -> Animation:
+	if player == null:
+		return null
+	var longest: Animation
+	for animation_name in player.get_animation_list():
+		if animation_name == &"RESET":
+			continue
+		var candidate := player.get_animation(animation_name)
+		if longest == null or candidate.length > longest.length:
+			longest = candidate
+	return longest
 
 func _desired_avatar_animation() -> String:
 	var configured := String(GENRE_AVATAR_ANIMATIONS.get(current_genre, AVATAR_IDLE))
@@ -896,11 +1130,11 @@ func _desired_avatar_animation() -> String:
 
 func _avatar_position() -> Vector3:
 	match current_genre:
-		"ballad": return Vector3(3.0, 0.22, -2.7)
+		"ballad": return Vector3(3.0, 0.26, -2.7)
 		"jazz": return Vector3(0.0, 0.16, -5.4)
 		"acoustic": return Vector3(0.0, 0.26, -4.2)
 		"classical": return Vector3(3.1, 0.30, -4.7)
-		"lofi": return Vector3(0.0, -0.18, -4.2)
+		"lofi": return Vector3(4.0, 0.12, 0.5)
 		"rock": return Vector3(0.0, 0.38, -5.2)
 	return Vector3(0.0, 0.31, 0.0)
 
@@ -911,6 +1145,31 @@ func _update_avatar_transform() -> void:
 	dancer_root.rotation_degrees = Vector3(0.0, 0.0, 0.0)
 	dancer_root.visible = musicians_enabled
 
+func _build_band() -> void:
+	band_root = BAND_ENSEMBLE_SCRIPT.new() as Node3D
+	band_root.name = "LiveBand"
+	add_child(band_root)
+	band_root.set_bpm(bpm)
+	band_root.set_offline_rendering(offline_rendering)
+	_update_band_transform()
+
+func _update_band_transform() -> void:
+	if band_root == null:
+		return
+	match current_genre:
+		"electronic": band_root.position = Vector3(0.0, 0.0, -5.8)
+		"pop": band_root.position = Vector3(0.0, 0.0, -5.4)
+		"latin": band_root.position = Vector3(0.0, 0.0, -5.5)
+		"ballad": band_root.position = Vector3(0.0, 0.24, -4.0)
+		"jazz": band_root.position = Vector3(0.0, 0.2, -6.8)
+		"acoustic": band_root.position = Vector3(0.0, 0.2, -5.4)
+		"classical": band_root.position = Vector3(0.0, 0.25, -7.0)
+		"lofi": band_root.position = Vector3(4.3, 0.0, -3.0)
+		"rock": band_root.position = Vector3(0.0, 0.45, -7.4)
+		_: band_root.position = Vector3(0.0, 0.0, -3.25)
+	band_root.rotation_degrees = Vector3.ZERO
+	band_root.visible = musicians_enabled
+
 func _build_camera() -> void:
 	camera = Camera3D.new()
 	camera.current = true
@@ -920,6 +1179,9 @@ func _build_camera() -> void:
 
 func _update_camera_journey() -> void:
 	if camera == null:
+		return
+	if composition != "journey":
+		_update_held_composition()
 		return
 	var positions := _camera_positions()
 	var targets := _camera_targets()
@@ -932,36 +1194,79 @@ func _update_camera_journey() -> void:
 	var shot_index := int(floor(shot_progress)) % positions.size()
 	var next_index := (shot_index + 1) % positions.size()
 	var raw_blend := fmod(shot_progress, 1.0)
+	if not camera_travel:
+		shot_index = 0
+		next_index = 0
+		raw_blend = 0.0
 	var blend := raw_blend * raw_blend * (3.0 - 2.0 * raw_blend)
 	var position: Vector3 = positions[shot_index].lerp(positions[next_index], blend)
 	var camera_movement := 0.035 if camera_style == "calm" else (0.15 if camera_style == "energetic" else 0.08)
 	var energy_value := _analysis_value("energy", 0.35)
 	var dynamics_value := _analysis_value("dynamics", 0.0)
 	var onset_value := _analysis_value("onset", 0.0)
-	camera_movement *= 0.72 + energy_value * 0.56 + dynamics_value * 0.32
+	camera_movement *= (0.72 + energy_value * 0.56 + dynamics_value * 0.32) * camera_oscillation
 	position.y += sin(elapsed * 0.28) * camera_movement
 	position.x += sin(elapsed * 0.17 + 1.2) * camera_movement * 0.5
 	camera.position = position
 	var base_fov := lerpf(float(fovs[shot_index]), float(fovs[next_index]), blend)
-	var musical_push := (onset_value * 1.25 + director_transition * 1.8) * _intensity_multiplier()
+	var musical_push := (onset_value * 1.25 + director_transition * 1.8) * _intensity_multiplier() * camera_fov_reactivity
 	camera.fov = clampf(base_fov - musical_push, 34.0, 62.0)
 	camera.look_at(targets[shot_index].lerp(targets[next_index], blend), Vector3.UP)
+
+func _update_held_composition() -> void:
+	var base := _avatar_position()
+	var positions := [base + Vector3(0.0, 1.45, 4.6), base + Vector3(0.0, 1.5, 2.7), base + Vector3(0.0, 3.2, 10.5)]
+	var targets := [base + Vector3(0.0, 0.95, 0.0), base + Vector3(0.0, 1.35, 0.0), band_root.position + Vector3(0.0, 1.0, 0.0)]
+	var index := {"full_body": 0, "medium": 1, "ensemble": 2}.get(composition, 0) as int
+	var next := index
+	var blend := 0.0
+	if composition == "held_sequence" and camera_travel:
+		var progress := elapsed / _camera_shot_seconds()
+		index = int(floor(progress)) % 3
+		next = (index + 1) % 3
+		# Hold for 80% of the shot, then ease into the next composition.
+		blend = smoothstep(0.8, 1.0, fposmod(progress, 1.0))
+	camera.position = (positions[index] as Vector3).lerp(positions[next], blend)
+	camera.position.y += sin(elapsed * 0.28) * 0.08 * camera_oscillation
+	camera.fov = 42.0 - _analysis_value("onset", 0.0) * camera_fov_reactivity
+	camera.look_at((targets[index] as Vector3).lerp(targets[next], blend), Vector3.UP)
 
 func _camera_positions() -> Array:
 	match current_genre:
 		"electronic": return [Vector3(9.8, 3.5, 8.8), Vector3(-9.5, 2.7, 6.0), Vector3(0.0, 5.2, 13.0), Vector3(7.4, 6.0, -8.5)]
 		"pop": return [Vector3(12.5, 4.2, 9.8), Vector3(-11.5, 3.2, 9.0), Vector3(-8.8, 6.6, -6.5), Vector3(8.6, 3.7, -5.0)]
 		"latin": return [Vector3(11.5, 4.0, 9.6), Vector3(8.2, 2.8, -8.4), Vector3(-10.8, 5.2, -6.8), Vector3(-11.2, 3.4, 8.2)]
-		"ballad": return [Vector3(10.8, 4.2, 8.8), Vector3(-8.5, 3.1, 5.8), Vector3(-1.0, 6.0, 10.8), Vector3(7.2, 3.3, -0.2)]
-		"jazz": return [Vector3(11.5, 3.8, 7.2), Vector3(-9.5, 3.0, 3.8), Vector3(0.0, 5.6, 10.5), Vector3(8.8, 2.8, -2.0)]
-		"acoustic": return [Vector3(9.6, 3.4, 7.8), Vector3(-7.5, 2.8, 5.8), Vector3(0.0, 5.2, 9.8), Vector3(6.8, 3.0, -0.5)]
+		"ballad": return [Vector3(6.2, 3.6, 5.4), Vector3(-5.8, 3.0, 4.6), Vector3(-0.5, 5.2, 6.2), Vector3(5.0, 3.1, -0.2)]
+		"jazz": return [Vector3(4.7, 2.55, 1.5), Vector3(-3.7, 2.15, 0.0), Vector3(0.5, 3.25, 2.8), Vector3(4.1, 2.25, -0.9)]
+		"acoustic": return [Vector3(6.2, 2.75, 2.0), Vector3(-4.2, 2.25, 0.5), Vector3(0.0, 3.4, 3.2), Vector3(4.6, 2.35, -0.4)]
 		"classical": return [Vector3(8.8, 3.8, 5.8), Vector3(-7.8, 3.2, 4.0), Vector3(0.0, 5.8, 8.5), Vector3(6.4, 3.4, -1.2)]
-		"lofi": return [Vector3(10.2, 4.0, 8.0), Vector3(-8.2, 3.0, 5.2), Vector3(-2.0, 5.5, 9.0), Vector3(8.6, 3.2, -1.0)]
+		"lofi": return [Vector3(8.0, 3.4, 6.0), Vector3(-2.8, 2.8, 4.2), Vector3(3.0, 4.8, 7.0), Vector3(7.0, 2.8, -0.5)]
 		"rock": return [Vector3(12.0, 4.0, 8.5), Vector3(-11.2, 3.2, 5.0), Vector3(0.0, 6.8, 10.8), Vector3(9.5, 3.8, -3.0)]
-		_: return [Vector3(11.8, 4.5, 8.4), Vector3(10.8, 3.2, -8.8), Vector3(-11.8, 6.2, -8.6), Vector3(-11.0, 3.6, 8.8)]
+		_: return [Vector3(5.6, 2.75, 4.8), Vector3(4.7, 2.2, -2.4), Vector3(-5.2, 3.2, -2.7), Vector3(-5.0, 2.4, 4.35)]
 
 func _camera_targets() -> Array:
 	var base := _avatar_position()
+	if current_genre == "hip_hop":
+		return [
+			Vector3(0.0, 1.52, -2.15),
+			base + Vector3(0.0, 1.50, 0.0),
+			Vector3(0.0, 1.62, -3.0),
+			base + Vector3(0.0, 1.62, 0.0),
+		]
+	if current_genre == "jazz":
+		return [
+			Vector3(0.0, 1.55, -6.0),
+			base + Vector3(0.0, 1.48, 0.0),
+			Vector3(0.0, 1.62, -6.8),
+			base + Vector3(0.0, 1.62, 0.0),
+		]
+	if current_genre == "acoustic":
+		return [
+			Vector3(0.0, 1.55, -5.5),
+			base + Vector3(0.0, 1.48, 0.0),
+			Vector3(0.0, 1.60, -6.2),
+			base + Vector3(0.0, 1.62, 0.0),
+		]
 	return [
 		base + Vector3(0.0, 1.85, 0.0),
 		base + Vector3(0.0, 2.25, 0.0),
@@ -974,13 +1279,13 @@ func _camera_fovs() -> Array:
 		"electronic": return [47.0, 40.0, 55.0, 43.0]
 		"pop": return [50.0, 45.0, 57.0, 46.0]
 		"latin": return [48.0, 42.0, 53.0, 45.0]
-		"ballad": return [45.0, 39.0, 50.0, 42.0]
-		"jazz": return [47.0, 41.0, 51.0, 43.0]
-		"acoustic": return [46.0, 40.0, 50.0, 42.0]
+		"ballad": return [42.0, 38.0, 46.0, 40.0]
+		"jazz": return [38.0, 34.0, 39.0, 35.0]
+		"acoustic": return [39.0, 35.0, 40.0, 36.0]
 		"classical": return [44.0, 39.0, 48.0, 41.0]
 		"lofi": return [48.0, 41.0, 52.0, 43.0]
 		"rock": return [49.0, 42.0, 55.0, 44.0]
-		_: return [49.0, 43.0, 54.0, 46.0]
+		_: return [39.0, 35.0, 41.0, 37.0]
 
 func _camera_shot_seconds() -> float:
 	match current_genre:
@@ -1018,16 +1323,20 @@ func _update_pulse() -> void:
 	pulse = maxf(pulse, director_transition * 0.72) * intensity
 	director_pulse = pulse
 	if pulse_light != null:
-		pulse_light.light_energy = pulse_energy_base + pulse * pulse_energy_boost
+		pulse_light.light_energy = pulse_energy_base + pulse * pulse_energy_boost * lighting_reactivity
+	var side_base := 0.52 if current_genre == "pop" else 0.9
+	var side_response := 0.58 if current_genre == "pop" else 1.0
 	if side_light_left != null:
-		side_light_left.light_energy = 0.9 + (mid_value * 1.25 + warmth_value * 0.9) * intensity + pulse * 0.68
+		side_light_left.light_energy = side_base + ((mid_value * 1.25 + warmth_value * 0.9) * intensity + pulse * 0.68) * side_response * lighting_reactivity
 	if side_light_right != null:
-		side_light_right.light_energy = 0.9 + (high_value * 1.15 + brightness_value * 1.0) * intensity + pulse * 0.68
+		side_light_right.light_energy = side_base + ((high_value * 1.15 + brightness_value * 1.0) * intensity + pulse * 0.68) * side_response * lighting_reactivity
 	for ring in pulse_rings:
 		var scale_value := 1.0 + pulse * 0.045
 		ring.scale = Vector3(scale_value, 1.0, scale_value)
+	var ring_base := 0.62 if current_genre == "pop" else (0.68 if current_genre == "lofi" else 0.72)
+	var ring_response := 0.72 if current_genre == "pop" else (0.55 if current_genre == "lofi" else 0.92)
 	for material in pulse_ring_materials:
-		material.emission_energy_multiplier = 2.2 + pulse * 4.8
+		material.emission_energy_multiplier = ring_base + pulse * ring_response
 
 func _update_scene_evolution() -> void:
 	var energy_value := _analysis_value("energy", 0.35)
@@ -1041,13 +1350,15 @@ func _update_scene_evolution() -> void:
 	var intensity := _intensity_multiplier()
 	if scene_environment != null:
 		scene_environment.background_energy_multiplier = base_background_energy * (0.78 + energy_value * 0.38 * intensity + director_transition * 0.08)
-		scene_environment.glow_intensity = 0.58 + (high_value * 0.28 + brightness_value * 0.34 + onset_value * 0.12) * intensity
-		scene_environment.glow_bloom = 0.14 + (mid_value * 0.15 + dynamics_value * 0.18) * intensity
-		scene_environment.fog_density = base_fog_density * (0.72 + low_value * 0.24 * intensity + warmth_value * 0.20)
+		var pop_glow_scale := 0.78 if current_genre == "pop" else 1.0
+		scene_environment.glow_enabled = glow_amount > 0.0
+		scene_environment.glow_intensity = glow_amount * (0.18 + (high_value * 0.08 + brightness_value * 0.10 + onset_value * 0.04) * intensity) * pop_glow_scale
+		scene_environment.glow_bloom = glow_amount * (0.025 + (mid_value * 0.035 + dynamics_value * 0.045) * intensity) * pop_glow_scale
+		scene_environment.fog_density = fog_amount * base_fog_density * (0.72 + low_value * 0.24 * intensity + warmth_value * 0.20)
 	for light in reactive_lights:
 		if is_instance_valid(light):
 			var light_base := float(light.get_meta("base_energy", 1.0))
-			light.light_energy = light_base * (0.60 + energy_value * 0.48 * intensity + director_pulse * 0.22 + director_transition * 0.16)
+			light.light_energy = light_base * (0.60 + (energy_value * 0.48 * intensity + director_pulse * 0.22 + director_transition * 0.16) * lighting_reactivity)
 	for piano_key in animated_keys:
 		if is_instance_valid(piano_key):
 			var base_y := float(piano_key.get_meta("base_y", piano_key.position.y))
@@ -1057,12 +1368,13 @@ func _update_scene_evolution() -> void:
 			var active_key := 16 + (beat_step * 5) % 22
 			var key_active: bool = absi(key_index - active_key) <= 1 and (onset_value > 0.16 or mid_value > 0.28)
 			piano_key.position.y = lerpf(piano_key.position.y, base_y - (0.018 * intensity if key_active else 0.0), 0.42)
-	if dancer_player != null:
-		if dancer_animation_name == AVATAR_GRACEFUL:
-			var tempo_scale := clampf((bpm if bpm > 0.0 else 108.0) / 108.0, 0.72, 1.30)
-			dancer_player.speed_scale = tempo_scale * (0.88 + energy_value * 0.18 + dynamics_value * 0.08)
-		else:
-			dancer_player.speed_scale = 0.78 + energy_value * 0.18 + dynamics_value * 0.06
+func _clip_speed(clip: String) -> float:
+	# Duration alone does not establish recorded tempo or beat phase.
+	var timing: Dictionary = clip_timing.get(clip, {})
+	var source_bpm := float(timing.get("source_bpm", 0.0))
+	if source_bpm <= 0.0 or String(timing.get("evidence", "")).is_empty() or bpm <= 0.0:
+		return 1.0
+	return bpm / source_bpm
 
 func _update_director_state(step: float) -> void:
 	var current_section := _current_section_index() if not music_analysis.is_empty() else -1
@@ -1080,6 +1392,12 @@ func _analysis_value(key: String, fallback: float) -> float:
 		return fallback
 	var step := maxf(float(music_analysis.get("curve_step", 0.5)), 0.01)
 	var position := clampf(elapsed / step, 0.0, float(values.size() - 1))
+	var times: Array = music_analysis.get("curve_times", [])
+	if times.size() == values.size():
+		var lower := clampi(times.bsearch(elapsed, false) - 1, 0, times.size() - 1)
+		var upper := mini(lower + 1, times.size() - 1)
+		position = float(lower) + clampf((elapsed - float(times[lower])) / maxf(float(times[upper]) - float(times[lower]), 0.00001), 0.0, 1.0)
+	position = clampf(position, 0.0, float(values.size() - 1))
 	var index := int(floor(position))
 	var next_index := mini(index + 1, values.size() - 1)
 	return lerpf(float(values[index]), float(values[next_index]), position - float(index))

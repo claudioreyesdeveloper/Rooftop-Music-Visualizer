@@ -18,7 +18,7 @@ window/stretch/mode="viewport"
 movie_writer/movie_file="res://Temp/render.avi"
 movie_writer/fps=30
 movie_writer/mix_rate_hz=48000
-movie_writer/video_quality=0.88
+movie_writer/video_quality=0.94
 movie_writer/disable_vsync=true
 
 [rendering]
@@ -27,4 +27,4 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/default_filters/use_nearest_mipmap_filter=false
 textures/vram_compression/import_etc2_astc=true
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=3

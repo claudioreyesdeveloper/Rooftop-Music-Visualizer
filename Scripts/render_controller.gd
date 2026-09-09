@@ -15,6 +15,7 @@ var ffmpeg_path := ""
 var ffprobe_path := ""
 var source_song_path := ""
 var job_duration := 0.0
+var job_start := 0.0
 var render_started_ticks := 0
 var render_last_progress_ticks := 0
 var render_last_frame := -1
@@ -29,7 +30,7 @@ var _conversion_result: Dictionary = {}
 func _init() -> void:
 	set_process(false)
 
-func start_job(song_path: String, bpm: float, title: String, output_path: String, genre: String = "hip_hop", analysis: Dictionary = {}, intensity: String = "balanced", camera_style: String = "cinematic", musicians: bool = true, resolution: String = "1080p", quality: String = "balanced") -> void:
+func start_job(song_path: String, bpm: float, title: String, output_path: String, genre: String = "hip_hop", analysis: Dictionary = {}, intensity: String = "balanced", camera_style: String = "cinematic", musicians: bool = true, resolution: String = "1080p", quality: String = "balanced", segment_start: float = 0.0, segment_end: float = 0.0, visual_controls: Dictionary = {}) -> void:
 	if render_pid > 0 or (conversion_thread != null and conversion_thread.is_alive()):
 		failed.emit("A video is already being generated.")
 		return
@@ -46,6 +47,12 @@ func start_job(song_path: String, bpm: float, title: String, output_path: String
 	if job_duration <= 0.0:
 		failed.emit("The exact MP3 duration could not be read.")
 		return
+	job_start = snappedf(maxf(segment_start, 0.0), 1.0 / 30.0)
+	var end := segment_end if segment_end > 0.0 else job_duration
+	if job_start >= job_duration or end <= job_start or end > job_duration + 0.05:
+		failed.emit("Invalid song segment.")
+		return
+	job_duration = minf(end, job_duration) - job_start
 	_configure_output(resolution, quality)
 	mp4_path = output_path
 	if not mp4_path.to_lower().ends_with(".mp4"):
@@ -77,6 +84,8 @@ func start_job(song_path: String, bpm: float, title: String, output_path: String
 		"width": output_width,
 		"height": output_height,
 		"duration": job_duration,
+		"segment_start": job_start,
+		"visual_controls": visual_controls,
 		"output_path": mp4_path,
 		"avi_path": avi_path,
 		"progress_path": progress_path,
@@ -161,20 +170,21 @@ func _process(_delta: float) -> void:
 		return
 	progress_changed.emit(92.0, "Rendering complete. Finalizing the MP4…")
 	conversion_thread = Thread.new()
-	var thread_error := conversion_thread.start(_convert_to_mp4.bind(avi_path, mp4_path, ffmpeg_path, source_song_path, job_duration, output_width, output_height, output_crf, output_preset, output_audio_bitrate))
+	var thread_error := conversion_thread.start(_convert_to_mp4.bind(avi_path, mp4_path, ffmpeg_path, source_song_path, job_duration, output_width, output_height, output_crf, output_preset, output_audio_bitrate, job_start))
 	if thread_error != OK:
 		failed.emit("The MP4 conversion could not be started.")
 
-func _convert_to_mp4(source_avi: String, destination_mp4: String, converter: String, source_song: String, duration: float, width: int, height: int, crf: int, preset: String, audio_bitrate: String) -> void:
+func _convert_to_mp4(source_avi: String, destination_mp4: String, converter: String, source_song: String, duration: float, width: int, height: int, crf: int, preset: String, audio_bitrate: String, start: float) -> void:
 	var output: Array = []
 	var arguments := PackedStringArray([
 		"-y",
 		"-i", source_avi,
+		"-ss", "%.9f" % start,
 		"-i", source_song,
 		"-map", "0:v:0",
 		"-map", "1:a:0",
 		"-t", "%.6f" % duration,
-		"-vf", "scale=%d:%d:flags=lanczos,fps=30" % [width, height],
+		"-vf", "scale=%d:%d:flags=lanczos,unsharp=5:5:0.28:5:5:0.0,fps=30" % [width, height],
 		"-c:v", "libx264",
 		"-preset", preset,
 		"-crf", str(crf),
@@ -201,15 +211,15 @@ func _configure_output(resolution: String, quality: String) -> void:
 			output_height = 1080
 	match quality.to_lower():
 		"compact":
-			output_crf = 24
+			output_crf = 22
 			output_preset = "fast"
 			output_audio_bitrate = "160k"
 		"high":
-			output_crf = 16
-			output_preset = "medium"
+			output_crf = 14
+			output_preset = "slow"
 			output_audio_bitrate = "256k"
 		_:
-			output_crf = 19
+			output_crf = 17
 			output_preset = "medium"
 			output_audio_bitrate = "192k"
 

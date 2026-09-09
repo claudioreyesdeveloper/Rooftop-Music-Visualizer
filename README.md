@@ -18,7 +18,7 @@ I also wanted the process to remain private and practical. The song is analyzed 
 4. Preview a performance in which the avatar, expressions, lighting, environment, and cinematic cameras respond to the music.
 5. Generate a finished MP4 at up to 4K resolution.
 
-The result is not a generic animation placed behind a song. The visual direction evolves with the music. The avatar's singing is an expressive performance driven by beat and energy, rather than word-for-word lyric lip-sync.
+The visual direction combines authored animation loops with estimated musical cues. Simulated singing is optional and disabled initially; it is beat-driven mouth movement, not lyric or phoneme synchronization.
 
 ## Features
 
@@ -38,7 +38,7 @@ The result is not a generic animation placed behind a song. The visual direction
 
 ## Third-party assets
 
-This public repository deliberately does **not** contain downloaded ActorCore, Mixamo, bridge, or shader assets. Those files retain their original licenses and are not covered by this repository's MIT license.
+This public repository deliberately does **not** contain downloaded ActorCore, Mixamo, Music Band Pack Vol.2, venue, bridge, or shader assets. Those files retain their original licenses and are not covered by this repository's MIT license.
 
 The current scene expects a locally generated file at:
 
@@ -68,3 +68,18 @@ Generated apps, videos, caches, and local licensed assets are excluded from Git.
 ## License
 
 The original source code in this repository is available under the [MIT License](LICENSE). Third-party assets are excluded and remain subject to their respective owners' terms.
+
+## Iteration controls
+
+- Start and End select the preview/export range in seconds; End 0 uses the song end. Start snaps to the nearest 30 fps frame. Segment export simulates the preceding timeline without rendering it, then trims the source audio to the same start.
+- Composition offers the existing moving journey, full-body dancer, medium dancer, wide ensemble, and a held sequence. The sequence holds for 80% of each shot and eases through the remaining 20%. These are optional artistic choices; check framing in each venue.
+- Camera travel, oscillation, audio zoom, reactive lights, glow, fog and shared sunlight have separate controls. Simulated singing does not affect body animation. Export disables the preview's 3D rendering and processing while preserving interface updates.
+- Dance selectors assign imported clips to INTRO, QUIET, LIFT, PEAK and OUTRO. Auto uses the existing genre playlist. These section labels are heuristic estimates, not verified musical annotations.
+
+The imported nine-clip inventory includes Idle, DanceGraceful and seven Mixamo dances. All play at native speed by default: clip duration does not establish recorded BPM. Advanced render-job `visual_controls.clip_timing` entries may specify `source_bpm` and an `evidence` string for a verified clip; the ratio then controls speed independently of audio energy. This does not supply foot-contact choreography or calibrated beat phase. `visual_controls.dance_sections` also accepts zero-based section-number keys, which take precedence over labels.
+
+The band uses existing Music Band Pack Vol.2 character, prop and performance assets. Authored playing gestures do not reproduce the notes in an arbitrary MP3. The remaining procedural monitors, amplifiers, stages and skyline can be replaced when suitable authored assets are available.
+
+Godot 4.7.1 Compatibility was tested on Apple M1. Its supported glow controls are retained; no Forward+-only volumetric fog or GI was added. The current project renders internally at 1920×1080 and FFmpeg resizes the output, so 4K is explicitly labeled upscaled and 720p is not claimed to reduce scene rendering cost. Offline frames are explicitly redrawn, including when the render window is hidden. Movie Maker's automatic-draw summary can report zero frames with this manual redraw path; verify the resulting file with FFprobe instead.
+
+Local regression tools: `Tools/review_timing.gd` checks sample-derived analysis times, imported track targets and identical animation states for preview/continuous/segment timelines; it expects the existing `work/click_120.mp3` diagnostic fixture. `Tools/review_ui.gd` checks independent controls and preview suspension and takes a screenshot path after `--`. `Tools/review_export.gd` exports seconds 4–12 of that fixture and takes an MP4 destination after `--`.

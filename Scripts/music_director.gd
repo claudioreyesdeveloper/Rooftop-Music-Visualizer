@@ -5,10 +5,13 @@ signal analysis_started
 signal analysis_completed(data: Dictionary)
 signal analysis_failed(message: String)
 
-const ANALYSIS_VERSION := 6
+const ANALYSIS_VERSION := 7
 const SAMPLE_RATE := 4000
 const FRAME_SIZE := 80
-const CURVE_STEP := 0.25
+const TARGET_CURVE_STEP := 0.25
+# Rounded analysis windows contain 13 * 80 samples, not 0.25 seconds.
+const CURVE_FRAMES := int(round(TARGET_CURVE_STEP * SAMPLE_RATE / FRAME_SIZE))
+const CURVE_STEP := float(CURVE_FRAMES * FRAME_SIZE) / SAMPLE_RATE
 
 var _thread: Thread
 var _raw_path := ""
@@ -155,8 +158,9 @@ func _analyze_in_thread(song_path: String, raw_path: String) -> Dictionary:
 		if onsets[frame_index] > strongest_onset:
 			strongest_onset = onsets[frame_index]
 			beat_offset_frame = frame_index
-	var curve_frames := maxi(int(round(CURVE_STEP * frames_per_second)), 1)
+	var curve_frames := CURVE_FRAMES
 	var curve_count := int(ceil(float(frame_count) / float(curve_frames)))
+	var curve_times: Array = []
 	var energy_curve: Array = []
 	var low_curve: Array = []
 	var mid_curve: Array = []
@@ -167,6 +171,7 @@ func _analyze_in_thread(song_path: String, raw_path: String) -> Dictionary:
 	for curve_index in range(curve_count):
 		var start_frame := curve_index * curve_frames
 		var end_frame := mini(start_frame + curve_frames, frame_count)
+		curve_times.append(float(start_frame * FRAME_SIZE) / SAMPLE_RATE)
 		var curve_energy := _average_range(energy, start_frame, end_frame)
 		var curve_low := _average_range(low_band, start_frame, end_frame)
 		var curve_mid := _average_range(mid_band, start_frame, end_frame)
@@ -227,6 +232,7 @@ func _analyze_in_thread(song_path: String, raw_path: String) -> Dictionary:
 			"beat_interval": beat_interval,
 			"beat_offset": float(beat_offset_frame) / frames_per_second,
 			"curve_step": CURVE_STEP,
+			"curve_times": curve_times,
 			"energy": energy_curve,
 			"low": low_curve,
 			"mid": mid_curve,
