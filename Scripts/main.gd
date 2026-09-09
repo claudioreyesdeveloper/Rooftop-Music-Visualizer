@@ -665,7 +665,7 @@ func _on_output_selected(path: String) -> void:
 		musicians_toggle.button_pressed,
 		String(resolution_values[resolution_selector.selected]),
 		String(quality_values[quality_selector.selected]),
-		segment.x, segment.y, visual_controls
+		segment.x, segment_end_input.value, visual_controls
 	)
 
 func _on_render_completed(path: String) -> void:

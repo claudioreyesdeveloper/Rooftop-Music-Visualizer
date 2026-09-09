@@ -43,14 +43,16 @@ func start_job(song_path: String, bpm: float, title: String, output_path: String
 		failed.emit("FFprobe was not found beside FFmpeg or on the system PATH.")
 		return
 	source_song_path = song_path
-	job_duration = _probe_audio_duration(song_path)
+	job_duration = _validated_analysis_duration(song_path, analysis)
+	if job_duration <= 0.0:
+		job_duration = _probe_audio_duration(song_path)
 	if job_duration <= 0.0:
 		failed.emit("The exact MP3 duration could not be read.")
 		return
 	job_start = snappedf(maxf(segment_start, 0.0), 1.0 / 30.0)
 	var end := segment_end if segment_end > 0.0 else job_duration
 	if job_start >= job_duration or end <= job_start or end > job_duration + 0.05:
-		failed.emit("Invalid song segment.")
+		failed.emit("Segment %.3f–%.3f seconds is outside this song (%.3f seconds). Set End to 0 for the whole song." % [job_start, end, job_duration])
 		return
 	job_duration = minf(end, job_duration) - job_start
 	_configure_output(resolution, quality)
@@ -297,6 +299,18 @@ func _find_ffprobe(converter: String) -> String:
 		if FileAccess.file_exists(discovered):
 			return discovered
 	return ""
+
+func _validated_analysis_duration(song_path: String, analysis: Dictionary) -> float:
+	# Analysis measures decoded PCM samples; MP3 container estimates can disagree.
+	# Only reuse measurements for the exact, unchanged source file.
+	if String(analysis.get("song_path", "")) != ProjectSettings.globalize_path(song_path):
+		return -1.0
+	if int(analysis.get("modified", -1)) != FileAccess.get_modified_time(song_path):
+		return -1.0
+	var source := FileAccess.open(song_path, FileAccess.READ)
+	if source == null or int(analysis.get("file_size", -1)) != source.get_length():
+		return -1.0
+	return float(analysis.get("duration", -1.0))
 
 func _probe_audio_duration(path: String) -> float:
 	return _probe_duration(PackedStringArray([
